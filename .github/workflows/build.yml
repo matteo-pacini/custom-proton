@@ -147,6 +147,23 @@ jobs:
             exit 1
           }
 
+      # protonfixes builds unzip from Debian's pool, which keeps only current
+      # revisions: 6.0-29 is gone (404 as of 2026-11-30). Use 29+deb13u1, the
+      # revision umu-protonfixes itself moved to in Open-Wine-Components/umu-protonfixes
+      # 509f7a4e. Refs whose protonfixes already has that commit skip this.
+      - name: Move protonfixes to a current Debian unzip revision
+        working-directory: proton-cachyos
+        run: |
+          if grep -q '^UNZIP_DEBIAN_REVISION := 29+deb13u1$' protonfixes/Makefile; then
+            echo "protonfixes already uses 29+deb13u1"
+            exit 0
+          fi
+          sed -i 's/^UNZIP_DEBIAN_REVISION := 29$/UNZIP_DEBIAN_REVISION := 29+deb13u1/' protonfixes/Makefile
+          grep -q '^UNZIP_DEBIAN_REVISION := 29+deb13u1$' protonfixes/Makefile || {
+            echo "::error::protonfixes/Makefile no longer matches; cannot set UNZIP_DEBIAN_REVISION"
+            exit 1
+          }
+
       # Both submodules already point at upstream (doitsujin/dxvk,
       # HansKristian-Work/vkd3d-proton), so this is a plain fast-forward, not a
       # remote swap. master rather than the newest tag on purpose: vkd3d-proton's
