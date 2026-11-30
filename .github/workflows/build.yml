@@ -131,16 +131,16 @@ jobs:
       # at build time, which downloads onnxruntime 1.14.1 from
       # github.com/microsoft/onnxruntime (404 as of 2026-11-30). Point it at
       # Valve's mirror, the URL Proton itself uses since ValveSoftware/Proton
-      # a17326e9. An arm64 build compiles piper for aarch64 only.
+      # a17326e9. Each leg compiles piper for its own host arch only, which is
+      # also the arch of the onnxruntime tarball it needs.
       - name: Point piper at Valve's onnxruntime mirror
-        if: ${{ matrix.arch == 'arm64' }}
         working-directory: proton-cachyos
         run: |
           if [ -d piper-phonemize ]; then
             echo "piper-phonemize is a submodule here; Makefile.in sets the URL itself"
             exit 0
           fi
-          url=https://proton-archive.steamos.cloud/download/onnx/onnxruntime-linux-aarch64-1.14.1.tgz
+          url=https://proton-archive.steamos.cloud/download/onnx/onnxruntime-linux-${{ matrix.arch == 'arm64' && 'aarch64' || 'x64' }}-1.14.1.tgz
           sed -i "s|CMAKE_ARGS -DCMAKE_INSTALL_PREFIX:PATH=\${PIPER_PHONEMIZE_DIR}\$|& -DONNXRUNTIME_URL:STRING=$url|" piper/CMakeLists.txt
           grep -qF "ONNXRUNTIME_URL:STRING=$url" piper/CMakeLists.txt || {
             echo "::error::piper/CMakeLists.txt no longer matches; cannot set ONNXRUNTIME_URL"
