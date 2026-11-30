@@ -45,6 +45,19 @@ cannot emit 64-bit code, so `gst-plugins-rs` fails with *"LLVM ERROR: 64-bit cod
 requested on a subtarget that doesn't support it"* about 90 minutes into the build.
 The Rust components are a small part of the tree; the C/C++ bulk still gets your `march`.
 
+### arm64 (FEX)
+
+Every run builds two jobs: the x86_64 build above, and an arm64 build named
+`…-arm64` on an `ubuntu-24.04-arm` runner, configured with
+`--target-arch=arm64 --without-nvidia-libs` as CachyOS's own release workflow does.
+It runs x86 Windows games through the FEX emulator DLLs that proton-cachyos already
+builds (`libwow64fex.dll`, `libarm64ecfex.dll`); the job fails if they are missing from
+the tarball.
+
+`march` does not apply to arm64, which always uses `nocona` CFLAGS. Those reach only the
+x86 Windows DLLs that FEX emulates, and newer upstream refs no longer strip AVX2 from them
+under clang, which FEX's 32-bit path could not run before FEX `5009290f` (2026-11-21).
+
 ### Bleeding-edge DXVK and vkd3d-proton
 
 `dxvk_latest` and `vkd3d_latest` fast-forward those two submodules to upstream `master`

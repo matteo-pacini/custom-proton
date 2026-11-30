@@ -43,16 +43,22 @@ on:
 
 jobs:
   build:
-    name: "${{ inputs.march }}${{ inputs.dxvk_latest && ' · dxvk-git' || '' }}${{ inputs.vkd3d_latest && ' · vkd3d-git' || '' }} @ ${{ inputs.branch }}"
-    runs-on: ubuntu-24.04
+    name: "${{ matrix.arch == 'arm64' && 'arm64' || inputs.march }}${{ inputs.dxvk_latest && ' · dxvk-git' || '' }}${{ inputs.vkd3d_latest && ' · vkd3d-git' || '' }} @ ${{ inputs.branch }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm64]
+    # arm64 builds natively: its SteamRT SDK image (arm64-llvm) is an arm64
+    # container, as in CachyOS's own release workflow.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 350
-    # Serialise only identical builds. Different branch/march combinations are
+    # Serialise only identical builds. Different arch/branch/march combinations are
     # independent and run concurrently, and they use separate ccache keys.
     # This lives on the job, not the workflow: the inputs context is not
     # available in workflow-level concurrency, and referencing it there makes
     # GitHub silently refuse to index the whole file.
     concurrency:
-      group: ${{ github.workflow }}-${{ inputs.branch }}-${{ inputs.march }}-${{ inputs.dxvk_latest }}-${{ inputs.vkd3d_latest }}
+      group: ${{ github.workflow }}-${{ matrix.arch }}-${{ inputs.branch }}-${{ inputs.march }}-${{ inputs.dxvk_latest }}-${{ inputs.vkd3d_latest }}
       cancel-in-progress: false
 
     steps:
@@ -121,6 +127,43 @@ jobs:
         working-directory: proton-cachyos
         run: git submodule update --init --filter=tree:0 --recursive
 
+      # On refs without a piper-phonemize submodule, piper fetches piper-phonemize
+      # at build time, which downloads onnxruntime 1.14.1 from
+      # github.com/microsoft/onnxruntime (404 as of 2026-11-30). Point it at
+      # Valve's mirror, the URL Proton itself uses since ValveSoftware/Proton
+      # a17326e9. Each leg compiles piper for its own host arch only, which is
+      # also the arch of the onnxruntime tarball it needs.
+      - name: Point piper at Valve's onnxruntime mirror
+        working-directory: proton-cachyos
+        run: |
+          if [ -d piper-phonemize ]; then
+            echo "piper-phonemize is a submodule here; Makefile.in sets the URL itself"
+            exit 0
+          fi
+          url=https://proton-archive.steamos.cloud/download/onnx/onnxruntime-linux-${{ matrix.arch == 'arm64' && 'aarch64' || 'x64' }}-1.14.1.tgz
+          sed -i "s|CMAKE_ARGS -DCMAKE_INSTALL_PREFIX:PATH=\${PIPER_PHONEMIZE_DIR}\$|& -DONNXRUNTIME_URL:STRING=$url|" piper/CMakeLists.txt
+          grep -qF "ONNXRUNTIME_URL:STRING=$url" piper/CMakeLists.txt || {
+            echo "::error::piper/CMakeLists.txt no longer matches; cannot set ONNXRUNTIME_URL"
+            exit 1
+          }
+
+      # protonfixes builds unzip from Debian's pool, which keeps only current
+      # revisions: 6.0-29 is gone (404 as of 2026-11-30). Use 29+deb13u1, the
+      # revision umu-protonfixes itself moved to in Open-Wine-Components/umu-protonfixes
+      # 509f7a4e. Refs whose protonfixes already has that commit skip this.
+      - name: Move protonfixes to a current Debian unzip revision
+        working-directory: proton-cachyos
+        run: |
+          if grep -q '^UNZIP_DEBIAN_REVISION := 29+deb13u1$' protonfixes/Makefile; then
+            echo "protonfixes already uses 29+deb13u1"
+            exit 0
+          fi
+          sed -i 's/^UNZIP_DEBIAN_REVISION := 29$/UNZIP_DEBIAN_REVISION := 29+deb13u1/' protonfixes/Makefile
+          grep -q '^UNZIP_DEBIAN_REVISION := 29+deb13u1$' protonfixes/Makefile || {
+            echo "::error::protonfixes/Makefile no longer matches; cannot set UNZIP_DEBIAN_REVISION"
+            exit 1
+          }
+
       # Both submodules already point at upstream (doitsujin/dxvk,
       # HansKristian-Work/vkd3d-proton), so this is a plain fast-forward, not a
       # remote swap. master rather than the newest tag on purpose: vkd3d-proton's
@@ -174,14 +217,26 @@ jobs:
         id: cfg
         working-directory: proton-cachyos
         run: |
-          case "${{ inputs.march }}" in
+          march="${{ inputs.march }}"
+          postfix="${{ inputs.march }}"
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            # The ARM code ignores CFLAGS (Makefile.in hardcodes aarch64_CFLAGS),
+            # but the i386/x86_64 Windows DLLs are still built from them, and FEX
+            # runs those under emulation. From 20261015-slr on, Makefile.in strips
+            # only AVX-512 under clang, which the arm64-llvm SDK uses, so a newer
+            # march puts AVX2 into them, and FEX's WoW64 (32-bit) frontend reports
+            # no AVX before FEX commit 5009290f. nocona is upstream's stock target.
+            march=nocona
+            postfix=arm64
+          fi
+          case "$march" in
             zen4)      cf="-O3 -march=znver4 -mtune=znver4" ;;
             zen3)      cf="-O3 -march=znver3 -mtune=znver3" ;;
             zen2)      cf="-O3 -march=znver2 -mtune=znver2" ;;
             x86-64-v4) cf="-O3 -march=x86-64-v4 -mtune=core-avx2" ;;
             x86-64-v3) cf="-O3 -march=x86-64-v3 -mtune=core-avx2" ;;
             nocona)    cf="-O3 -march=nocona -mtune=core-avx2" ;;
-            *) echo "::error::unhandled march ${{ inputs.march }}"; exit 1 ;;
+            *) echo "::error::unhandled march $march"; exit 1 ;;
           esac
           # RUSTFLAGS target-cpu stays at nocona for every preset, exactly as upstream
           # does even for its x86-64-v3 build. The SteamRT SDK's rustc does not know
@@ -204,7 +259,7 @@ jobs:
             features="${features}-vkd3d-git"
           fi
           stock="proton-${base}"
-          suffix="${features}-${{ inputs.march }}"
+          suffix="${features}-${postfix}"
           mkdir -p ./build
           {
             echo "cflags=$cf"
@@ -218,7 +273,7 @@ jobs:
             echo "| | |"
             echo "|---|---|"
             echo "| ref | \`${{ inputs.branch }}\` |"
-            echo "| march | \`${{ inputs.march }}\` |"
+            echo "| march | \`$march\` |"
             echo "| cflags | \`$cf\` |"
             echo "| dxvk | \`$(git -C dxvk describe --tags --always)\` |"
             echo "| vkd3d-proton | \`$(git -C vkd3d-proton describe --tags --always)\` |"
@@ -234,7 +289,8 @@ jobs:
           ../configure.sh \
             --build-name=${{ steps.cfg.outputs.build_name }} \
             --container-engine=docker \
-            --enable-ccache
+            --enable-ccache \
+            ${{ matrix.arch == 'arm64' && '--target-arch=arm64 --without-nvidia-libs' || '' }}
           cat Makefile
 
       - name: Cache identifier
@@ -271,6 +327,30 @@ jobs:
         with:
           path: ~/.ccache
           key: ${{ steps.ccache-restore.outputs.cache-primary-key }}
+
+      # Steam loads a tool from compatibilitytools.d/<dir>/ with the manifests at
+      # the top, and Wine looks for FEX under these exact DLL names.
+      - name: Check arm64 package layout
+        if: ${{ !inputs.dry_run && matrix.arch == 'arm64' }}
+        working-directory: proton-cachyos/build
+        env:
+          NAME: ${{ steps.cfg.outputs.build_name }}
+        run: |
+          tar -tf "$NAME.tar.xz" > contents.txt
+          tops=$(cut -d/ -f1 contents.txt | sort -u)
+          if [ "$tops" != "$NAME" ]; then
+            echo "::error::expected a single top-level directory $NAME, got: $tops"
+            exit 1
+          fi
+          missing=0
+          for f in compatibilitytool.vdf toolmanifest.vdf proton files/bin-arm64/ \
+                   files/lib/wine/aarch64-windows/libwow64fex.dll \
+                   files/lib/wine/aarch64-windows/libarm64ecfex.dll \
+                   files/share/fex-emu/Config.json; do
+            grep -q "^$NAME/$f" contents.txt || { echo "::error::$NAME/$f missing from the tarball"; missing=1; }
+          done
+          tar -xOf "$NAME.tar.xz" "$NAME/toolmanifest.vdf"
+          exit $missing
 
       # GitHub always wraps artifacts in a zip, so the artifact is named without a
       # suffix: it downloads as <build_name>.zip containing the .tar.xz and its
